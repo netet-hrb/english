@@ -121,6 +121,10 @@ p { margin:0; }
 .article-title { margin:10px 0 15px; }
 .article-head .description { color:var(--muted); font:clamp(19px,2.1vw,24px)/1.4 var(--serif); margin:0 auto 15px; max-width:670px; overflow-wrap:anywhere; }
 .article-cover { max-height:490px; aspect-ratio:2.15; background:#ddd4c0; }
+.article-gallery { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.article-gallery img { width:100%; height:100%; max-height:490px; object-fit:cover; background:#ddd4c0; }
+.article-gallery img:first-child { grid-column:1/-1; max-height:600px; aspect-ratio:2.15; }
+@media (max-width:650px) { .article-gallery { grid-template-columns:1fr; } .article-gallery img:first-child { aspect-ratio:1.55; } }
 .prose { width:min(704px,100%); margin-inline:auto; }
 .story-text { padding-block:35px 30px; font:clamp(20px,2.3vw,24px)/1.65 var(--serif); overflow-wrap:anywhere; }
 .story-text p { white-space:pre-wrap; margin:0 0 16px; }
@@ -359,9 +363,14 @@ function dateLabel(story) {
 function byline(story) {
   return `${escapeHtml(story.author)} · ${escapeHtml(story.year)} · ${dateLabel(story)}`;
 }
+function photosFor(story) {
+  let images = [];
+  try { images = Array.isArray(JSON.parse(story.image)) ? JSON.parse(story.image) : []; }
+  catch { images = [story.image]; }
+  return images.filter(image => typeof image === 'string' && /^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(image)).slice(0, 10);
+}
 function imageFor(story) {
-  const validUpload = typeof story.image === 'string' && /^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(story.image);
-  return Object.hasOwn(artwork, story.cover) ? artwork[story.cover] : (validUpload ? story.image : artwork.letter);
+  return Object.hasOwn(artwork, story.cover) ? artwork[story.cover] : (photosFor(story)[0] || artwork.letter);
 }
 function heading(label, title, description) {
   return `<section class="page-head dark"><div class="wrap">
@@ -457,7 +466,7 @@ function article(story) {
         <p class="description">${escapeHtml(story.summary)}</p>
         <p class="byline">By ${byline(story)}</p>
       </header>
-      <img class="article-cover" src="${imageFor(story)}" alt="">
+      <div class="article-gallery">${(photosFor(story).length ? photosFor(story) : [imageFor(story)]).map((photo, index) => '<img src="' + photo + '" alt="Story photo ' + (index + 1) + '" loading="lazy">').join('')}</div>
       <div class="prose story-text">${story.body.split(/\r?\n[\t ]*\r?\n+/).map(paragraph => `<p>${escapeHtml(paragraph)}</p>`).join('')}</div>
     </article>
   </section>
@@ -480,7 +489,7 @@ function submissionPage() {
           <label>Story Category <select name="category" required><option value="">Select a category</option>${options(categories)}</select></label>
           <label class="full">Short Description <textarea name="summary" rows="3" maxlength="350" required></textarea><small>Up to 350 characters.</small></label>
           <label class="full">Full Story Text <textarea name="body" rows="11" maxlength="100000" required></textarea><small>Leave a blank line between paragraphs.</small></label>
-          <label class="full">Upload Cover Image <input type="file" name="image" accept="image/jpeg,image/png,image/webp"><small>Optional. JPEG, PNG or WebP, up to 10 MB.</small></label>
+          <label class="full">Upload Photos <input type="file" name="images" accept="image/jpeg,image/png,image/webp" multiple><small>Optional. Up to 10 JPEG, PNG or WebP photos, up to 10 MB each. The first photo is the cover.</small></label>
         </div>
         <button type="submit" class="button button-navy">Submit Story <span aria-hidden="true">→</span></button>
         <p class="form-status" id="form-status" role="alert" hidden></p>
@@ -566,29 +575,34 @@ async function saveStory(story) {
   const response = await fetch(supabaseUrl + '/rest/v1/stories', {method:'POST', headers:{apikey:supabaseKey,'Content-Type':'application/json',Prefer:'return=minimal'}, body:JSON.stringify(story)});
   if (!response.ok) throw new Error('Could not submit this story. Please try again.');
 }
-async function uploadCover(file) {
-  if (!file.size && !file.name) return '';
-  if (!file.size || file.size > 10 * 1024 * 1024 || !['image/jpeg','image/png','image/webp'].includes(file.type)) {
-    throw new Error('Choose a JPEG, PNG or WebP image up to 10 MB.');
+async function uploadPhotos(files) {
+  const selected = files.filter(file => file.size || file.name);
+  if (selected.length > 10) throw new Error('Choose no more than 10 photos.');
+  const images = [];
+  for (const file of selected) {
+    if (!file.size || file.size > 10 * 1024 * 1024 || !['image/jpeg','image/png','image/webp'].includes(file.type)) {
+      throw new Error('Choose JPEG, PNG or WebP photos up to 10 MB each.');
+    }
+    const url = URL.createObjectURL(file);
+    try {
+      const preview = new Image();
+      preview.src = url;
+      try { await preview.decode(); }
+      catch { throw new Error('A selected photo could not be opened.'); }
+      const scale = Math.min(1, 1200 / Math.max(preview.naturalWidth, preview.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(preview.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(preview.naturalHeight * scale));
+      const context = canvas.getContext('2d', {alpha:false});
+      context.fillStyle = '#f8f6f0';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(preview, 0, 0, canvas.width, canvas.height);
+      images.push(canvas.toDataURL('image/jpeg', 0.72));
+    } finally { URL.revokeObjectURL(url); }
   }
-  const url = URL.createObjectURL(file);
-  try {
-    const preview = new Image();
-    preview.src = url;
-    try { await preview.decode(); }
-    catch { throw new Error('This cover image could not be opened. Please choose another file.'); }
-    const scale = Math.min(1, 1500 / Math.max(preview.naturalWidth,preview.naturalHeight));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1,Math.round(preview.naturalWidth * scale));
-    canvas.height = Math.max(1,Math.round(preview.naturalHeight * scale));
-    const context = canvas.getContext('2d',{alpha:false});
-    context.fillStyle = '#f8f6f0';
-    context.fillRect(0,0,canvas.width,canvas.height);
-    context.drawImage(preview,0,0,canvas.width,canvas.height);
-    return canvas.toDataURL('image/jpeg',0.83);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  const result = images.length ? JSON.stringify(images) : '';
+  if (result.length > 8 * 1024 * 1024) throw new Error('Photos are too large together. Choose smaller photos.');
+  return result;
 }
 async function publish(form) {
   const status = form.querySelector('.form-status');
@@ -605,7 +619,7 @@ async function publish(form) {
   button.textContent = 'Publishing…';
   let errorMessage = '';
   try {
-    story.image = await uploadCover(values.get('image'));
+    story.image = await uploadPhotos(values.getAll('images'));
     story.created = Date.now();
     story.date = new Date(story.created).toISOString().slice(0,10);
     story.id = 'student-' + (crypto.randomUUID?.() || story.created + '-' + Math.random().toString(36).slice(2));
